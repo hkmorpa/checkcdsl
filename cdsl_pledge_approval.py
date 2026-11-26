@@ -6,6 +6,7 @@ from selenium.common.exceptions import UnexpectedAlertPresentException
 from selenium.webdriver.chrome.options import Options  # Import Chrome options
 import threading
 import time
+from datetime import datetime, timezone
 import sys
 import re
 import gspread
@@ -110,11 +111,16 @@ def approve_pledge(pan_number,email):
             # Obtain OTP
             # JavaScript snippet for obscured button
             button_element1 = driver.find_element(By.NAME, "Button1")
+            otp_requested_at = datetime.now(timezone.utc)
             driver.execute_script("arguments[0].click();", button_element1)
-            time.sleep(120)
+            time.sleep(5)
 
-            # Input OTP2:
-            OTP1 = get_otp(email)
+            # Input OTP2: waits for an OTP email sent after the request above
+            # (never reuses an older, expired OTP)
+            OTP1 = get_otp(email.strip(), otp_requested_at)
+            if not OTP1:
+                print("OTP not received, pledge NOT approved for", pan_number, email)
+                return 4
             print("OTP used is", OTP1)
 
             try:
@@ -152,6 +158,8 @@ def process_pledge(pan,email):
 
     if(ret_value == 1): #pledge approved
         print("Processing is complete for Pan Number: ", pan)
+    if(ret_value == 4): #no fresh OTP email arrived
+        print("Pledge NOT approved (OTP not received) for Pan Number: ", pan, "- re-run to retry")
     if(ret_value == 2): #session timeout
         while(1):
             ret_value = approve_pledge(pan,email.strip())
