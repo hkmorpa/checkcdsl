@@ -170,10 +170,20 @@ def process_pledge(pan,email):
                 break
        
 
+def reset_to_empty(ws, first, last):
+    # One batched write instead of one API call per row (avoids the 429 write quota)
+    for attempt in range(5):
+        try:
+            ws.update(range_name="B%d:B%d" % (first, last),
+                      values=[["EMPTY"]] * (last - first + 1))
+            return
+        except gspread.exceptions.APIError as e:
+            if "429" in str(e) and attempt < 4:
+                time.sleep(2 ** attempt * 5)
+                continue
+            raise
+
 threads = []
-# (worksheet, header_row) pairs - kept so we can re-scan each worksheet's client
-# rows after all threads finish, to check the "everyone is nopledge" condition
-worksheet_bounds = []
 
 for worksheet in worksheet_list:
     # Read data from the Google Sheet
@@ -183,9 +193,20 @@ for worksheet in worksheet_list:
     if header_row is None:
         print("No 'PAN' header found in worksheet:", worksheet.title, "- skipping")
         continue
-    worksheet_bounds.append((worksheet, header_row))
-
     pan_start = header_row + 1
+
+    # If every client is already "nopledge" (set by the previous run), this run only
+    # resets them all to EMPTY and moves on; the next run checks CDSL again.
+    client_rows = []
+    r = pan_start
+    while r < len(data) and data[r][0].strip().upper() != "ENDPAN":
+        client_rows.append(r)
+        r += 1
+    if client_rows and all("nopledge" in data[x][1].strip().lower() for x in client_rows):
+        print("All clients are nopledge in worksheet", worksheet.title, "- resetting status to EMPTY")
+        reset_to_empty(worksheet, client_rows[0] + 1, client_rows[-1] + 1)
+        continue
+
     while pan_start < len(data):      #Handles PAN till ENDPAN
         pan = data[pan_start][0].strip()
         if pan.upper() == "ENDPAN":
@@ -207,33 +228,5 @@ for worksheet in worksheet_list:
 # Wait for all threads to finish
 for thread in threads:
     thread.join()
-
-# If every client in a worksheet ended up "nopledge", reset them all to "EMPTY"
-# so the next run rechecks everyone fresh instead of skipping them forever.
-for worksheet, header_row in worksheet_bounds:
-    data = worksheet.get_all_values()
-    pan_start = header_row + 1
-    client_rows = []
-    while pan_start < len(data):
-        pan = data[pan_start][0].strip()
-        if pan.upper() == "ENDPAN":
-            break
-        client_rows.append(pan_start)
-        pan_start += 1
-
-    if client_rows and all("nopledge" in data[row][1].strip().lower() for row in client_rows):
-        print("All clients are nopledge in worksheet", worksheet.title, "- resetting status to EMPTY")
-        # One batched write instead of one API call per row (avoids the 429 write quota)
-        first, last = client_rows[0] + 1, client_rows[-1] + 1
-        for attempt in range(5):
-            try:
-                worksheet.update(range_name="B%d:B%d" % (first, last),
-                                 values=[["EMPTY"]] * (last - first + 1))
-                break
-            except gspread.exceptions.APIError as e:
-                if "429" in str(e) and attempt < 4:
-                    time.sleep(2 ** attempt * 5)
-                    continue
-                raise
 
 print("All threads have finished.")
