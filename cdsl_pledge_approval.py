@@ -223,9 +223,17 @@ for worksheet, header_row in worksheet_bounds:
 
     if client_rows and all("nopledge" in data[row][1].strip().lower() for row in client_rows):
         print("All clients are nopledge in worksheet", worksheet.title, "- resetting status to EMPTY")
-        for i, row in enumerate(client_rows):
-            worksheet.update_cell(row + 1, 2, "EMPTY")
-            if (i + 1) % 30 == 0:
-                time.sleep(60)
+        # One batched write instead of one API call per row (avoids the 429 write quota)
+        first, last = client_rows[0] + 1, client_rows[-1] + 1
+        for attempt in range(5):
+            try:
+                worksheet.update(range_name="B%d:B%d" % (first, last),
+                                 values=[["EMPTY"]] * (last - first + 1))
+                break
+            except gspread.exceptions.APIError as e:
+                if "429" in str(e) and attempt < 4:
+                    time.sleep(2 ** attempt * 5)
+                    continue
+                raise
 
 print("All threads have finished.")
